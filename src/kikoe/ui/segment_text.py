@@ -39,7 +39,9 @@ class SegmentText(Gtk.TextView):
         # The text view asks for a constant size, so GTK would never offer it a width.
         return Gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
 
-    def do_measure(self, orientation: Gtk.Orientation, for_size: int) -> tuple[int, int, int, int]:
+    def do_measure(  # pyright: ignore[reportIncompatibleMethodOverride]  # stubs use private _OrientationValueType
+        self, orientation: Gtk.Orientation, for_size: int
+    ) -> tuple[int, int, int, int]:
         if orientation == Gtk.Orientation.VERTICAL:
             height = self._height_for(for_size)
             return height, height, -1, -1
