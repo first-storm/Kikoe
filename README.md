@@ -50,7 +50,7 @@ Fresh Linux captures of the current app, using synthetic notes and speaker names
 ## 🚀 Get started
 
 Packages for Linux (Flatpak, AppImage), macOS (`.dmg`) and Windows (installer or
-portable zip), for x86-64 and ARM, are attached to each
+portable zip), for x86-64 and ARM (macOS: Apple Silicon only), are attached to each
 [release](https://github.com/first-storm/Kikoe/releases); see
 [docs/packaging.md](docs/packaging.md) for requirements. On Linux, the Flatpak
 repository also delivers updates:
