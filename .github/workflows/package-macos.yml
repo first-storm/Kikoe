@@ -22,10 +22,10 @@ jobs:
   icons:
     runs-on: macos-26
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Build Liquid Glass and fallback icons
         run: bash packaging/macos/build-icons.sh build/macos-icons
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-icons
           path: |
@@ -51,23 +51,23 @@ jobs:
             arch: x86_64
     runs-on: ${{ matrix.runner }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: wheel-macos
           path: dist
 
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           name: macos-icons
           path: build/macos-icons
 
       # Saved right away, so a later failure in the job does not waste the build.
       - id: ffmpeg-cache
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v6
         with:
           path: build/ffmpeg
           key: ffmpeg-macos-${{ matrix.arch }}-${{ hashFiles('packaging/ffmpeg/*.sh') }}
@@ -79,7 +79,7 @@ jobs:
           packaging/ffmpeg/build.sh build/ffmpeg
 
       - if: steps.ffmpeg-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@v6
         with:
           path: build/ffmpeg
           key: ffmpeg-macos-${{ matrix.arch }}-${{ hashFiles('packaging/ffmpeg/*.sh') }}
@@ -98,7 +98,7 @@ jobs:
           kill -0 "$pid"
           kill "$pid"
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kikoe-macos-${{ matrix.arch }}
           path: out/*.dmg
