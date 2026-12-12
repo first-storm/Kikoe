@@ -9,12 +9,11 @@ release publication and acceptance checks.
 | --- | --- | --- | --- |
 | Linux | Flatpak bundle (`.flatpak`) | x86_64, aarch64 | `package-linux.yml` |
 | Linux | AppImage | x86_64, aarch64 | `package-linux.yml` |
-| macOS 15+ | Disk image containing `Kikoe.app` | arm64, x86_64 | `package-macos.yml` |
+| macOS 15+ | Disk image containing `Kikoe.app` | arm64 | `package-macos.yml` |
 | Windows 10/11 | Inno Setup installer and portable ZIP | x64, arm64 | `package-windows.yml` |
 
 Workflows live in [`.github/workflows`](../.github/workflows). Each architecture
-builds natively, including Arm runners for Linux and Windows and Intel/Arm runners
-for macOS. Packaging pull-request workflows are restricted to their relevant
+builds natively, including Arm runners for Linux, Windows and macOS. Packaging pull-request workflows are restricted to their relevant
 paths to control build cost. In private repositories, macOS and Windows consume
 more of the Actions minutes allowance than Linux.
 
@@ -150,6 +149,13 @@ libadwaita and Adwaita icons, with Python 3.14 supplied by uv. PyInstaller colle
 the native libraries into `Kikoe.app`. Their build baseline requires macOS 15 or
 newer, reflected in `LSMinimumSystemVersion`.
 
+Only Apple Silicon (arm64) is packaged. Homebrew moved Intel macOS to Tier 3 in
+September 2026 and no longer publishes new bottles for it, so GTK and its
+dependencies would have to be compiled from source on every run; Homebrew stops
+supporting Intel macOS entirely from September 2027. `build.sh` can still be run
+by hand on an Intel Mac, but expect a long source build. The CI job has a 60-minute
+timeout so that a stuck Homebrew or PyInstaller step fails early.
+
 ### App icon
 
 macOS 26 and later use the layered Liquid Glass icon in
@@ -159,7 +165,7 @@ SVG. This changes the macOS package icon only, not the GTK interface material.
 
 Icon compilation requires macOS 26 and full Xcode 26 or later, not just Command
 Line Tools. CI compiles the architecture-independent icons on a macOS 26 runner,
-then downloads them on both macOS 15 packaging runners, preserving the macOS 15
+then downloads them on the macOS 15 packaging runner, preserving the macOS 15
 deployment baseline. This avoids Xcode's asset runtime framework conflicts on
 macOS 15. For a local build on macOS 26, select the installed Xcode with
 `DEVELOPER_DIR` or `xcode-select` before invoking `packaging/macos/build.sh`.

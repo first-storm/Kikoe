@@ -41,14 +41,18 @@ jobs:
 
   app:
     needs: [wheel, icons]
+    # A normal run takes about 15 minutes. Stop a hung Homebrew or PyInstaller step
+    # long before GitHub's 6-hour limit.
+    timeout-minutes: 60
+    # Apple Silicon only: Homebrew no longer publishes new bottles for Intel macOS
+    # (Tier 3 since September 2026, unsupported from September 2027), so an Intel
+    # build has to compile the whole GTK stack from source and cannot finish.
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: macos-15
             arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
