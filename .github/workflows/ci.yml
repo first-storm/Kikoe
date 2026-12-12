@@ -28,9 +28,9 @@ jobs:
             gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-girepository-3.0 \
             gettext libportaudio2 ffmpeg nodejs
 
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@v10.4.2
 
       - name: Install project
         run: uv sync --locked
