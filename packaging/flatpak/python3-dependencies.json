@@ -59,8 +59,8 @@
     },
     {
       "type": "file",
-      "url": "https://files.pythonhosted.org/packages/c3/c4/44bb9af377f8182b399ad60da429424c5c69aaf8c5c6d82a90873d7f0f0c/deepgram_sdk-7.22.0-py3-none-any.whl",
-      "sha256": "c5a5e6b4069804888a231c6f740d9cc3076f70116ca3f205c5792b14a2f78b31"
+      "url": "https://files.pythonhosted.org/packages/9a/b2/f3a6b19e5bb3644bd87127c47e23d8d7aeec777d8a8cea20efed9549de89/deepgram_sdk-7.23.0-py3-none-any.whl",
+      "sha256": "68dd9a3b757c2b4dcd64e14df1318ae6bc3d320b8db9f64b8594e74179ddea20"
     },
     {
       "type": "file",
@@ -74,8 +74,8 @@
     },
     {
       "type": "file",
-      "url": "https://files.pythonhosted.org/packages/42/53/2ad8c8c238cd77808b34f49041d96d2ea7f29286eed98e8ddfb98fc9e61f/google_auth-2.63.3-py3-none-any.whl",
-      "sha256": "20de3285321a509e1497a5bc7e75f35f0bce0fe47f751345b1d2a929d79ea6f0"
+      "url": "https://files.pythonhosted.org/packages/c9/98/c344baeb053e3d851198825e4f7bbc2a9ee25e8fb47ff7d2e846c0f1dc33/google_auth-2.63.5-py3-none-any.whl",
+      "sha256": "f3f9ca7647419e331d8e3683f4347afc0ef55e7d1f7e7d350de3291fa8dfaf42"
     },
     {
       "type": "file",
@@ -114,8 +114,8 @@
     },
     {
       "type": "file",
-      "url": "https://files.pythonhosted.org/packages/1a/b2/3b613e8a32f9de30d202ae40031f4946248eb716797a3ecb4fc9d9610ef5/idna-3.21-py3-none-any.whl",
-      "sha256": "387ab0bbea1ee7a196ea5b24eb007bad0242cc3127fe96713939942bc9e720d7"
+      "url": "https://files.pythonhosted.org/packages/30/a7/caf58945e4b58d65a2e1600a58874c054186ed409c4ea39de423a0862dcb/idna-3.22-py3-none-any.whl",
+      "sha256": "31a31af1332d71003834bba75d6ace36b5c68932a27e803d745d3fb0e78988e4"
     },
     {
       "type": "file",
@@ -175,13 +175,13 @@
     },
     {
       "type": "file",
-      "url": "https://files.pythonhosted.org/packages/48/5b/4e59853072e27be02f6b5f8f4b0a5e0cec5ef3505b385358f77e2137d243/openai-3.66.0-py3-none-any.whl",
-      "sha256": "8c7436cd737cc08dc33f6154f284065ebed17643ece9558982efa908fb76e794"
+      "url": "https://files.pythonhosted.org/packages/ba/04/d6f00df42166a97987c2fc9106474e8172d6c2a2d45e7df0c8682b9945a6/openai-3.67.0-py3-none-any.whl",
+      "sha256": "f27e36c73322a56a843ccad2887deac5fd2a0678b509125f2d9814e25e9c610d"
     },
     {
       "type": "file",
-      "url": "https://files.pythonhosted.org/packages/0f/5f/3e061d861f37123cada05b12c6c8632bbea23e1aa0b0474ca9134e354632/openrouter-1.3.262-py3-none-any.whl",
-      "sha256": "a1f6de21f8aca399738bcddcc78afd90010600557b4850bb3d34bde3b2690098"
+      "url": "https://files.pythonhosted.org/packages/a7/8b/b1e4f9d7d3cf8f5fc8bb1824c7867bef8925e20e13e6d9d0987b95d34f72/openrouter-1.3.282-py3-none-any.whl",
+      "sha256": "dc82ebef67368a8755af6d90c96eadf1061d914cb331d6153c0b80361f80ed49"
     },
     {
       "type": "file",
@@ -195,8 +195,8 @@
     },
     {
       "type": "file",
-      "url": "https://files.pythonhosted.org/packages/3b/e7/fc53dfd2f9469cce9be9c58385bdcdb5087e790c135c9dadd4cc8401bb3d/platformdirs-4.14.9-py3-none-any.whl",
-      "sha256": "d0d3a23e7ff282cfa94b77f5a22b81030dcb68ba0430f90c74f4bd8d090782ea"
+      "url": "https://files.pythonhosted.org/packages/30/d1/e53f93d1c9aa896c5ac3519fe96f159a04b7f2c141ffe44c5791014ea0ac/platformdirs-4.14.10-py3-none-any.whl",
+      "sha256": "07e98f10d92bf06a67da3ed7c0ddaf972b44d2325294e42e63bf7ac56eb98207"
     },
     {
       "type": "file",
