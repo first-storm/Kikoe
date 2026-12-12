@@ -9,10 +9,10 @@ set -euo pipefail
 
 # ffmpeg comes from the GitHub mirror's tag archive: ffmpeg.org often fails to resolve
 # on CI runners. Keep the version in step with the Flatpak manifest's tag and commit.
-FFMPEG_VERSION=8.1.2
-FFMPEG_SHA256=9fd092511605bbebafe095ea6d38d9e40f34d12f7386e1258372df8be0576eb7
-OPUS_VERSION=1.5.2
-OPUS_SHA256=65c1d2f78b9f2fb20082c38cbe47c951ad5839345876e46941612ee87f9a7ce1
+FFMPEG_VERSION=8.1.4
+FFMPEG_SHA256=accaca88bdcfa2ee534ab8fbd49c8d6ec204067f203e4113e02dc9c8cb8446b0
+OPUS_VERSION=1.6.1
+OPUS_SHA256=6ffcb593207be92584df15b32466ed64bbec99109f007c82205f0194572411a1
 # Keep LAME in step with the Flatpak manifest's lame module.
 LAME_VERSION=3.100
 LAME_SHA256=ddfe36cab873794038ae2c1210557ad34857a4b6bdc515785d1da9e175b1da1e
