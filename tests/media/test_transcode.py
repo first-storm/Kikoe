@@ -23,16 +23,25 @@ speed= 206x
 progress=end
 """
 
-# Captured from `ffmpeg -af silencedetect=... -f null -` at log level info.
-SILENCE_LOG = """\
-Input #0, wav, from 'clip.wav':
-  Duration: 00:00:09.00, bitrate: 705 kb/s
-[Parsed_silencedetect_0 @ 0x7f16e4002e40] silence_start: -0.0123
-[Parsed_silencedetect_0 @ 0x7f16e4002e40] silence_end: 0.8 | silence_duration: 0.81
-[Parsed_silencedetect_0 @ 0x7f16e4002e40] silence_start: 1.999955
-[Parsed_silencedetect_0 @ 0x7f16e4002e40] silence_end: 3 | silence_duration: 1.000045
-[Parsed_silencedetect_0 @ 0x7f16e4002e40] silence_start: 8.5
-size=N/A time=00:00:09.00 bitrate=N/A speed=1.2e+03x
+# Captured from `ffmpeg -af silencedetect=...,ametadata=mode=print:file=- -progress pipe:1`:
+# pause metadata interleaved with progress reports.
+SILENCE_OUTPUT = """\
+frame:0    pts:0       pts_time:0
+lavfi.silence_start=-0.0123
+out_time_us=500000
+progress=continue
+frame:12   pts:12800   pts_time:0.8
+lavfi.silence_end=0.8
+lavfi.silence_duration=0.81
+frame:31   pts:31999   pts_time:1.99994
+lavfi.silence_start=1.999955
+frame:47   pts:48000   pts_time:3
+lavfi.silence_end=3
+lavfi.silence_duration=1.000045
+frame:136  pts:136000  pts_time:8.5
+lavfi.silence_start=8.5
+out_time_us=9000000
+progress=end
 """
 
 needs_ffmpeg = pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="ffmpeg not installed")
@@ -46,8 +55,12 @@ def test_progress_without_output_time_has_no_duration() -> None:
     assert transcode.parse_progress_duration("out_time_us=N/A\nprogress=end\n") is None
 
 
+def test_progress_duration_ignores_interleaved_pause_metadata() -> None:
+    assert transcode.parse_progress_duration(SILENCE_OUTPUT) == timedelta(seconds=9)
+
+
 def test_silences_are_paired_and_clamped() -> None:
-    assert transcode.parse_silences(SILENCE_LOG) == (
+    assert transcode.parse_silence_metadata(SILENCE_OUTPUT) == (
         TimeSpan(timedelta(0), timedelta(seconds=0.8)),
         TimeSpan(timedelta(seconds=1.999955), timedelta(seconds=3)),
     )
@@ -59,23 +72,24 @@ async def test_converts_to_opus_and_finds_the_pause(tmp_path: Path) -> None:
     clip = tmp_path / "clip.wav"
     await ffmpeg.run(
         *("-f", "lavfi", "-i", "sine=frequency=440:duration=2"),
-        *("-f", "lavfi", "-i", "anullsrc=r=16000:cl=mono"),
-        *("-filter_complex", "[0][1]concat=n=2:v=0:a=1[a0];[a0]atrim=0:3,aresample=16000[a]"),
+        *("-f", "lavfi", "-t", "1", "-i", "anullsrc=r=16000:cl=mono"),
+        *("-f", "lavfi", "-i", "sine=frequency=440:duration=1"),
+        *("-filter_complex", "[0][1][2]concat=n=3:v=0:a=1,aresample=16000[a]"),
         *("-map", "[a]", "-y", str(clip)),
     )
     upload = tmp_path / "upload.ogg"
 
-    duration = await transcode.to_upload(clip, upload)
+    conversion = await transcode.to_upload_finding_silences(clip, upload)
     part = await transcode.to_upload(
         clip, tmp_path / "part.ogg", timedelta(seconds=1), timedelta(seconds=2.5)
     )
-    silences = await transcode.find_silences(clip)
 
     assert upload.read_bytes()[:4] == b"OggS"
-    assert abs(duration - timedelta(seconds=3)) < timedelta(seconds=0.1)
+    assert abs(conversion.duration - timedelta(seconds=4)) < timedelta(seconds=0.1)
     assert abs(part - timedelta(seconds=1.5)) < timedelta(seconds=0.1)
-    assert len(silences) == 1
-    assert abs(silences[0].start - timedelta(seconds=2)) < timedelta(seconds=0.1)
+    assert len(conversion.silences) == 1
+    assert abs(conversion.silences[0].start - timedelta(seconds=2)) < timedelta(seconds=0.1)
+    assert abs(conversion.silences[0].end - timedelta(seconds=3)) < timedelta(seconds=0.1)
 
 
 @needs_ffmpeg

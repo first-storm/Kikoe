@@ -200,18 +200,25 @@ The pipeline has six stages:
    or MP3 at 32 kbit/s, FLAC or WAV. Most APIs default to Ogg Opus; OpenAI defaults
    to WAV; MiMo and Audio LLM, which accept only MP3 or WAV, default to MP3. Clients
    that must name the encoding read it from the chunk with `core.upload.upload_format_of`. ffmpeg progress supplies duration, so ffprobe is unnecessary.
+   The whole-file conversion (`to_upload_finding_silences`) also runs ffmpeg
+   `silencedetect` in the same pass and prints the pauses next to the progress
+   report, so a file that must be split is not decoded again to find them.
 4. **Plan and validate chunks.** `core.upload.effective_upload_limits` intersects
    user settings with endpoint and model bounds. Endpoint formats and caps belong
    to the registry's `UploadPolicy`; client `upload_limits()` supplies additional
    model or option limits, such as Gemini's duration cap. When splitting is needed,
-   ffmpeg `silencedetect` locates pauses and `core.chunking.plan_chunks` prefers
-   the last pause before a boundary, using 90% of the size budget to allow for
-   bitrate variation. Each chunk is encoded from the original, checked again,
-   and split further if necessary.
-5. **Transcribe and merge.** Official async SDK clients run chunks through a
-   bounded worker pool. `services.upload_queue` shares request slots between jobs
-   using the same configured provider. Results merge by source index, with
-   timestamp offsets and speaker scopes applied before assembly.
+   `core.chunking.plan_chunks` prefers the last pause before a boundary, using
+   90% of the size budget to allow for bitrate variation. Each chunk is encoded
+   from the original, checked again, and split further if necessary. Chunks are
+   encoded concurrently, by at most one ffmpeg process per CPU core but one
+   (eight at most), because the Opus and MP3 encoders use one thread each.
+5. **Transcribe and merge.** Each chunk is uploaded as soon as it is encoded,
+   while later chunks are still encoding. Requests start in source order, so the
+   earliest text arrives first, and `services.upload_queue` bounds how many run at
+   once, sharing request slots between jobs using the same configured provider.
+   Results merge by source index, with timestamp offsets and speaker scopes
+   applied before assembly; the parts of a chunk that was split again get
+   separate speaker scopes.
 6. **Commit the result.** SQLite changes only after every chunk succeeds. Imported
    audio and text commit together; failed or cancelled imports remove their
    copied originals. Microphone audio is committed first as PENDING, then updated

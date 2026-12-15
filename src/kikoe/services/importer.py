@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import os
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -19,7 +20,7 @@ from kikoe.core.models import (
     Segment,
 )
 from kikoe.core.transcription import FileTranscriptSnapshot, scope_speakers
-from kikoe.core.upload import UploadFormat, UploadLimits, effective_upload_limits
+from kikoe.core.upload import UploadLimits, effective_upload_limits
 from kikoe.i18n import _
 from kikoe.media import transcode
 from kikoe.providers.base import (
@@ -36,6 +37,9 @@ log = logging.getLogger(__name__)
 
 SPLIT_MARGIN = 0.9
 """Aim parts below the upload limit, since the bitrate varies along the recording."""
+
+MAX_ENCODERS = 8
+"""Most ffmpeg processes one transcription runs at once to encode chunks."""
 
 
 class ImportStage(StrEnum):
@@ -117,15 +121,16 @@ async def transcribe_audio(
     provider, model = choice.provider, choice.model
     directory = work_dir or await asyncio.to_thread(paths.cache_dir)
     await asyncio.to_thread(directory.mkdir, parents=True, exist_ok=True)
-    job = _Job(directory, on_progress)
     on_progress(ImportStage.CONVERTING, 1, 1)
+    limits = effective_upload_limits(
+        client.upload_limits(model, options), provider.upload, provider.api
+    )
+    job = _Job(source, directory, limits)
     try:
-        limits = effective_upload_limits(
-            client.upload_limits(model, options), provider.upload, provider.api
-        )
-        duration, parts = await job.prepare(source, limits)
-        segments = await _transcribe_parts(
-            parts,
+        duration, chunks = await job.prepare()
+        segments = await _transcribe_chunks(
+            job,
+            chunks,
             model,
             client,
             options,
@@ -139,8 +144,9 @@ async def transcribe_audio(
         await job.clean_up()
 
 
-async def _transcribe_parts(
-    parts: list[tuple[Path, timedelta]],
+async def _transcribe_chunks(
+    job: _Job,
+    chunks: tuple[TimeSpan, ...] | None,
     model: ModelSpec,
     client: TranscriptionProvider,
     options: TranscriptionOptions,
@@ -149,12 +155,17 @@ async def _transcribe_parts(
     on_update: FileTranscriptCallback | None,
     provider_id: str,
 ) -> tuple[Segment, ...]:
-    """Bound workers and drain cancellations before the upload files are deleted."""
-    pending = iter(enumerate(parts))
-    results: list[tuple[Segment, ...] | None] = [None] * len(parts)
-    snapshots = [FileTranscriptSnapshot(()) for _ in parts]
+    """Upload each chunk as soon as it is encoded, while later chunks are still encoding.
+
+    ``chunks`` is None when the whole upload fits. Requests start in source order, so the
+    earliest text arrives first; workers are drained before the upload files are deleted.
+    """
+    count = 1 if chunks is None else len(chunks)
+    results: list[tuple[Segment, ...] | None] = [None] * count
+    snapshots = [FileTranscriptSnapshot(()) for _ in range(count)]
+    turns = [asyncio.Event() for _ in range(count)]
     completed = 0
-    on_progress(ImportStage.TRANSCRIBING, 0, len(parts))
+    on_progress(ImportStage.TRANSCRIBING, 0, count)
 
     def publish() -> None:
         if on_update is None:
@@ -169,34 +180,42 @@ async def _transcribe_parts(
             segments.extend(result)
         on_update(FileTranscriptSnapshot(tuple(segments), preview))
 
-    async def transcribe(index: int, path: Path, offset: timedelta) -> None:
-        nonlocal completed
-        scope = str(index + 1)
-
+    async def transcribe_part(
+        index: int, path: Path, offset: timedelta, scope: str, earlier: tuple[Segment, ...]
+    ) -> tuple[Segment, ...]:
         def update(snapshot: FileTranscriptSnapshot) -> None:
             snapshots[index] = FileTranscriptSnapshot(
-                offset_segments(scope_speakers(snapshot.segments, scope), offset),
+                (*earlier, *offset_segments(scope_speakers(snapshot.segments, scope), offset)),
                 offset_segments(scope_speakers(snapshot.preview, scope), offset),
             )
             publish()
 
-        transcript = await client.transcribe_file(path, model, options, on_update=update)
-        results[index] = offset_segments(scope_speakers(transcript, scope), offset)
+        async with request_slot(provider_id, parallelism):
+            turns[index].set()
+            transcript = await client.transcribe_file(path, model, options, on_update=update)
+        return offset_segments(scope_speakers(transcript, scope), offset)
+
+    async def transcribe(index: int) -> None:
+        nonlocal completed
+        parts = job.whole() if chunks is None else await job.convert(chunks[index])
+        if index > 0:
+            await turns[index - 1].wait()
+        done: tuple[Segment, ...] = ()
+        for part, (path, offset) in enumerate(parts):
+            # Parts of a chunk that had to be split again are separate sessions too.
+            scope = str(index + 1) if len(parts) == 1 else f"{index + 1}.{part + 1}"
+            done += await transcribe_part(index, path, offset, scope, done)
+        results[index] = done
         completed += 1
-        on_progress(ImportStage.TRANSCRIBING, completed, len(parts))
+        on_progress(ImportStage.TRANSCRIBING, completed, count)
         publish()
 
-    async def worker() -> None:
-        for index, (path, offset) in pending:
-            async with request_slot(provider_id, parallelism):
-                await transcribe(index, path, offset)
-
-    tasks = [asyncio.create_task(worker()) for _ in range(min(parallelism, len(parts)))]
+    tasks = [asyncio.create_task(transcribe(index)) for index in range(count)]
     try:
         await asyncio.gather(*tasks)
     finally:
         for task in tasks:
-            # gather already cancels workers when its owner is cancelled. A second
+            # gather already cancels tasks when its owner is cancelled. A second
             # cancellation would interrupt the SDK's asynchronous resource cleanup.
             if not task.done() and not task.cancelling():
                 task.cancel()
@@ -204,50 +223,61 @@ async def _transcribe_parts(
     return tuple(segment for result in results if result is not None for segment in result)
 
 
+def _encoder_count() -> int:
+    """libopus and LAME encode on one thread; keep a core free for the interface."""
+    return max(1, min((os.process_cpu_count() or 1) - 1, MAX_ENCODERS))
+
+
 class _Job:
-    """Temporary upload files of one import, removed when it ends."""
+    """Upload files of one transcription, encoded on demand and removed when it ends."""
 
-    def __init__(self, work_dir: Path, on_progress: ProgressCallback) -> None:
+    def __init__(self, original: Path, work_dir: Path, limits: UploadLimits) -> None:
         self._name = uuid.uuid4().hex
+        self._original = original
         self._work_dir = work_dir
-        self._on_progress = on_progress
+        self._limits = limits
         self._files: list[Path] = []
+        self._upload: Path | None = None
+        self._encoders = asyncio.Semaphore(_encoder_count())
 
-    async def prepare(
-        self, original: Path, limits: UploadLimits
-    ) -> tuple[timedelta, list[tuple[Path, timedelta]]]:
-        """Convert for upload; return the length and the files to send with their offsets."""
-        upload = self._file("", limits.format)
-        duration = await transcode.to_upload(original, upload, format=limits.format)
+    async def prepare(self) -> tuple[timedelta, tuple[TimeSpan, ...] | None]:
+        """Convert for upload; return the length and, if it is too large, the chunks."""
+        limits = self._limits
+        upload = self._file("")
+        conversion = await transcode.to_upload_finding_silences(
+            self._original, upload, limits.format
+        )
+        duration = conversion.duration
         size = (await asyncio.to_thread(upload.stat)).st_size
         limit = limits.bytes
         max_duration = limits.duration
         if (limit is None or size <= limit) and (max_duration is None or duration <= max_duration):
-            return duration, [(upload, timedelta())]
+            self._upload = upload
+            return duration, None
 
-        silences = await transcode.find_silences(original)
+        await asyncio.to_thread(upload.unlink, missing_ok=True)
         budget = duration
         if limit is not None and size > limit:
             budget = min(budget, duration * (limit / size) * SPLIT_MARGIN)
         if max_duration is not None:
             budget = min(budget, max_duration * SPLIT_MARGIN)
-        chunks = plan_chunks(duration, silences, budget)
+        chunks = plan_chunks(duration, conversion.silences, budget)
         log.info("Splitting %d bytes of audio into %d parts", size, len(chunks))
-        parts: list[tuple[Path, timedelta]] = []
-        for index, chunk in enumerate(chunks, start=1):
-            self._on_progress(ImportStage.CONVERTING, index, len(chunks))
-            parts.extend(await self._convert_part(original, chunk, limits))
-        return duration, parts
+        return duration, chunks
 
-    async def _convert_part(
-        self,
-        original: Path,
-        chunk: TimeSpan,
-        limits: UploadLimits,
-    ) -> list[tuple[Path, timedelta]]:
+    def whole(self) -> list[tuple[Path, timedelta]]:
+        """The upload of a file that did not need splitting."""
+        assert self._upload is not None, "prepare() found no need to split"
+        return [(self._upload, timedelta())]
+
+    async def convert(self, chunk: TimeSpan) -> list[tuple[Path, timedelta]]:
         """Recheck each encoded chunk: variable bitrate can defeat the initial estimate."""
-        path = self._file(f"-{len(self._files)}", limits.format)
-        duration = await transcode.to_upload(original, path, chunk.start, chunk.end, limits.format)
+        limits = self._limits
+        path = self._file(f"-{len(self._files)}")
+        async with self._encoders:
+            duration = await transcode.to_upload(
+                self._original, path, chunk.start, chunk.end, limits.format
+            )
         size = (await asyncio.to_thread(path.stat)).st_size
         if (limits.bytes is None or size <= limits.bytes) and (
             limits.duration is None or duration <= limits.duration
@@ -256,15 +286,15 @@ class _Job:
         await asyncio.to_thread(path.unlink, missing_ok=True)
         if chunk.end - chunk.start <= timedelta(milliseconds=10):
             raise TranscriptionError(_("The chunk size is too small for this audio format."))
-        first = await self._convert_part(original, TimeSpan(chunk.start, chunk.middle), limits)
-        second = await self._convert_part(original, TimeSpan(chunk.middle, chunk.end), limits)
+        first = await self.convert(TimeSpan(chunk.start, chunk.middle))
+        second = await self.convert(TimeSpan(chunk.middle, chunk.end))
         return first + second
 
     async def clean_up(self) -> None:
         for path in self._files:
             await asyncio.to_thread(path.unlink, missing_ok=True)
 
-    def _file(self, suffix: str, format: UploadFormat) -> Path:
-        path = self._work_dir / f"{self._name}{suffix}{format.suffix}"
+    def _file(self, suffix: str) -> Path:
+        path = self._work_dir / f"{self._name}{suffix}{self._limits.format.suffix}"
         self._files.append(path)
         return path
