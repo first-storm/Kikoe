@@ -1,4 +1,5 @@
 import asyncio
+import os
 import sqlite3
 from dataclasses import replace
 from datetime import timedelta
@@ -96,6 +97,7 @@ class FakeConverter:
         self.duration = duration
         self.size = size
         self.parts: list[TimeSpan] = []
+        self.silences: tuple[TimeSpan, ...] = (TimeSpan(s(50), s(52)), TimeSpan(s(95), s(97)))
 
     async def to_upload(
         self,
@@ -112,8 +114,11 @@ class FakeConverter:
         write(destination, b"x")
         return end - start
 
-    async def find_silences(self, source: Path) -> tuple[TimeSpan, ...]:
-        return (TimeSpan(s(50), s(52)), TimeSpan(s(95), s(97)))
+    async def to_upload_finding_silences(
+        self, source: Path, destination: Path, format: UploadFormat = OGG_OPUS
+    ) -> transcode.UploadConversion:
+        duration = await self.to_upload(source, destination, format=format)
+        return transcode.UploadConversion(duration, self.silences)
 
 
 @pytest.fixture
@@ -125,7 +130,9 @@ def source(tmp_path: Path) -> Path:
 
 def use_converter(monkeypatch: pytest.MonkeyPatch, converter: FakeConverter) -> None:
     monkeypatch.setattr(transcode, "to_upload", converter.to_upload)
-    monkeypatch.setattr(transcode, "find_silences", converter.find_silences)
+    monkeypatch.setattr(
+        transcode, "to_upload_finding_silences", converter.to_upload_finding_silences
+    )
 
 
 @pytest.mark.parametrize("options", [None, TranscriptionOptions(False, False, language="zh")])
@@ -701,3 +708,169 @@ async def test_a_locked_summary_reload_keeps_the_audio_of_a_saved_import(
     library.list_notes = reload  # pyright: ignore[reportAttributeAccessIssue]  # restore the real query
     audio_path = library.get_note(note.note_id).recordings[0].audio_path
     assert audio_path is not None and audio_path.exists()
+
+
+class GatedConverter(FakeConverter):
+    """Holds each chunk's encoding until the test releases it, counting overlap."""
+
+    def __init__(self, duration: timedelta, size: int) -> None:
+        super().__init__(duration, size)
+        self.encoding = 0
+        self.most_encoding = 0
+        self.release: dict[timedelta, asyncio.Event] = {}
+        self.opened = False
+        self.changed = asyncio.Condition()
+
+    async def wait_encoding(self, count: int) -> None:
+        async with self.changed:
+            await self.changed.wait_for(lambda: self.encoding >= count)
+
+    def open(self) -> None:
+        """Let every chunk through, including those not started yet."""
+        self.opened = True
+        for gate in self.release.values():
+            gate.set()
+
+    async def to_upload(
+        self,
+        source: Path,
+        destination: Path,
+        start: timedelta | None = None,
+        end: timedelta | None = None,
+        format: UploadFormat = OGG_OPUS,
+    ) -> timedelta:
+        if start is None or end is None:
+            return await super().to_upload(source, destination, start, end, format)
+        gate = self.release.setdefault(start, asyncio.Event())
+        if self.opened:
+            gate.set()
+        async with self.changed:
+            self.encoding += 1
+            self.most_encoding = max(self.most_encoding, self.encoding)
+            self.changed.notify_all()
+        try:
+            await gate.wait()
+        finally:
+            self.encoding -= 1
+        return await super().to_upload(source, destination, start, end, format)
+
+
+@run_async
+async def test_first_chunk_uploads_while_later_chunks_are_still_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: Path
+) -> None:
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 4)
+    converter = GatedConverter(s(12), size=100)
+    converter.silences = ()
+    use_converter(monkeypatch, converter)
+    provider = replace(PROVIDER, upload=UploadSettings(parallelism=2, chunk_seconds=4))
+    client = ControlledClient()
+    async with asyncio.timeout(5):
+        task = asyncio.create_task(
+            transcribe_audio(
+                source, ModelChoice(provider, MODEL), client=client, work_dir=tmp_path / "work"
+            )
+        )
+        await converter.wait_encoding(3)
+        assert converter.most_encoding == 3
+        converter.release.setdefault(s(0), asyncio.Event()).set()
+        assert await client.started.get() == 0
+        assert len(converter.parts) == 1
+        converter.open()
+        for number in range(1, 4):
+            assert await client.started.get() == number
+            client.release[number - 1].set()
+        client.release[3].set()
+        _duration, segments = await task
+    assert [segment.text for segment in segments] == ["0", "1", "2", "3"]
+    assert [segment.start for segment in segments] == [s(1), s(4.6), s(8.2), s(11.8)]
+
+
+@run_async
+async def test_a_later_chunk_encoded_first_still_waits_for_earlier_uploads_to_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: Path
+) -> None:
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 4)
+    converter = GatedConverter(s(12), size=100)
+    converter.silences = ()
+    use_converter(monkeypatch, converter)
+    provider = replace(PROVIDER, upload=UploadSettings(parallelism=2, chunk_seconds=5))
+    client = ControlledClient()
+    async with asyncio.timeout(5):
+        task = asyncio.create_task(
+            transcribe_audio(
+                source, ModelChoice(provider, MODEL), client=client, work_dir=tmp_path / "work"
+            )
+        )
+        await converter.wait_encoding(3)
+        converter.release[s(4.5)].set()
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert client.started.empty()
+        converter.release[s(0)].set()
+        converter.release[s(9)].set()
+        assert await client.started.get() == 0
+        assert await client.started.get() == 1
+        for event in client.release.values():
+            event.set()
+        assert await client.started.get() == 2
+        client.release[2].set()
+        _duration, segments = await task
+    assert [segment.text for segment in segments] == ["0", "1", "2"]
+    assert [segment.start for segment in segments] == [s(1), s(5.5), s(10)]
+
+
+@run_async
+async def test_encoders_are_limited_and_leave_a_core_for_the_interface(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: Path
+) -> None:
+    monkeypatch.setattr(os, "process_cpu_count", lambda: 2)
+    converter = GatedConverter(s(12), size=100)
+    converter.silences = ()
+    use_converter(monkeypatch, converter)
+    provider = replace(PROVIDER, upload=UploadSettings(parallelism=4, chunk_seconds=4))
+    async with asyncio.timeout(5):
+        task = asyncio.create_task(
+            transcribe_audio(
+                source, ModelChoice(provider, MODEL), client=FakeClient(), work_dir=tmp_path
+            )
+        )
+        await converter.wait_encoding(1)
+        for _ in range(20):
+            await asyncio.sleep(0)
+        assert converter.encoding == 1
+        converter.open()
+        await task
+    assert converter.most_encoding == 1
+    assert len(converter.parts) == 4
+
+
+@run_async
+async def test_resplit_parts_of_one_chunk_keep_separate_speaker_scopes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: Path
+) -> None:
+    class OversizeFirstChunk(FakeConverter):
+        async def to_upload(
+            self,
+            source: Path,
+            destination: Path,
+            start: timedelta | None = None,
+            end: timedelta | None = None,
+            format: UploadFormat = OGG_OPUS,
+        ) -> timedelta:
+            if start is None or end is None:
+                return await super().to_upload(source, destination, start, end, format)
+            self.parts.append(TimeSpan(start, end))
+            oversize = start == s(0) and end == s(51)
+            write(destination, b"x" * (1500 if oversize else 10))
+            return end - start
+
+    converter = OversizeFirstChunk(s(120), size=1500)
+    use_converter(monkeypatch, converter)
+    client = StreamingClient(max_upload_bytes=1000)
+    _duration, segments = await transcribe_audio(
+        source, CHOICE, client=client, work_dir=tmp_path / "work"
+    )
+    assert [segment.speaker_id for segment in segments] == ["1.1:A", "1.2:A", "2:A"]
+    assert [segment.start for segment in segments] == [s(1), s(26.5), s(52)]
+    assert not any(path.exists() for path in client.uploads)

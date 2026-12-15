@@ -7,6 +7,7 @@ Providers that need another encoding name it through ``UploadLimits.format``.
 
 import asyncio
 import re
+from dataclasses import dataclass
 from datetime import timedelta
 from pathlib import Path
 
@@ -15,8 +16,13 @@ from kikoe.core.upload import OGG_OPUS, UploadFormat
 from kikoe.i18n import _
 from kikoe.media import ffmpeg
 
-_SILENCE_FILTER = "silencedetect=noise=-35dB:d=0.4"
-"""Quieter than -35 dB for 0.4 s counts as a pause between words or sentences."""
+_SILENCE_FILTER = "silencedetect=noise=-35dB:d=0.4,ametadata=mode=print:file=-:direct=1"
+"""Quieter than -35 dB for 0.4 s counts as a pause between words or sentences.
+
+``ametadata`` writes each pause to stdout next to the ``-progress`` report, so the log
+level can stay at ``error`` and a failure message holds only the error. ``direct``
+flushes after every frame, keeping its lines whole between progress reports.
+"""
 
 _OUT_TIME = re.compile(r"^out_time_us=(\d+)$", re.MULTILINE)
 
@@ -44,8 +50,15 @@ async def pcm_to_flac(source: Path, destination: Path, sample_rate: int) -> None
         await asyncio.to_thread(temporary.unlink, missing_ok=True)
 
 
-_SILENCE_START = re.compile(r"silence_start: (-?[\d.]+)")
-_SILENCE_END = re.compile(r"silence_end: ([\d.]+)")
+_SILENCE = re.compile(r"^lavfi\.silence_(start|end)=(-?[\d.]+)$", re.MULTILINE)
+
+
+@dataclass(frozen=True, slots=True)
+class UploadConversion:
+    """A whole file converted for upload, with the pauses heard while converting it."""
+
+    duration: timedelta
+    silences: tuple[TimeSpan, ...]
 
 
 async def to_upload(
@@ -61,36 +74,53 @@ async def to_upload(
         trim += ["-ss", _seconds(start)]
     if end is not None:
         trim += ["-t", _seconds(end - (start or timedelta()))]
-    output = await _run(
+    output = await _convert(source, destination, format, *trim)
+    return _duration(source, output)
+
+
+async def to_upload_finding_silences(
+    source: Path, destination: Path, format: UploadFormat = OGG_OPUS
+) -> UploadConversion:
+    """Convert all of ``source`` and find its pauses in the same decoding pass.
+
+    The pauses are only needed when the upload turns out too large and must be split,
+    but finding them here costs a few percent of the conversion, whereas a separate
+    pass would decode the whole original once more.
+    """
+    output = await _convert(source, destination, format, filters=_SILENCE_FILTER)
+    return UploadConversion(_duration(source, output), parse_silence_metadata(output.stdout))
+
+
+async def _convert(
+    source: Path, destination: Path, format: UploadFormat, *trim: str, filters: str | None = None
+) -> ffmpeg.FFmpegOutput:
+    audio_filters = ["-af", filters] if filters is not None else []
+    return await _run(
         source,
         *trim,
         "-i",
         str(source),
         *format.args,
+        *audio_filters,
         "-progress",
         "pipe:1",
         "-nostats",
         "-y",
         str(destination),
     )
+
+
+def _duration(source: Path, output: ffmpeg.FFmpegOutput) -> timedelta:
     duration = parse_progress_duration(output.stdout)
     if duration is None:
         raise ffmpeg.FFmpegError(_("“{name}” contains no audio.").format(name=source.name))
     return duration
 
 
-async def find_silences(source: Path) -> tuple[TimeSpan, ...]:
-    """Pauses in ``source``, used as cut points when it must be split."""
-    output = await _run(
-        source, "-i", str(source), "-vn", "-af", _SILENCE_FILTER, "-f", "null", "-", loglevel="info"
-    )
-    return parse_silences(output.stderr)
-
-
-async def _run(source: Path, *args: str, loglevel: str = "error") -> ffmpeg.FFmpegOutput:
+async def _run(source: Path, *args: str) -> ffmpeg.FFmpegOutput:
     """Run ffmpeg on ``source``; a missing ffmpeg is reported as is, other failures per file."""
     try:
-        return await ffmpeg.run(*args, loglevel=loglevel)
+        return await ffmpeg.run(*args)
     except ffmpeg.FFmpegNotFoundError:
         raise
     except ffmpeg.FFmpegError as error:
@@ -105,15 +135,15 @@ def parse_progress_duration(progress: str) -> timedelta | None:
     return timedelta(microseconds=int(values[-1]))
 
 
-def parse_silences(log_text: str) -> tuple[TimeSpan, ...]:
-    """Pair ``silence_start``/``silence_end`` lines; a trailing unmatched start is dropped."""
+def parse_silence_metadata(output: str) -> tuple[TimeSpan, ...]:
+    """Pair ``lavfi.silence_start``/``_end`` lines; a trailing unmatched start is dropped."""
     silences: list[TimeSpan] = []
     start: float | None = None
-    for line in log_text.splitlines():
-        if match := _SILENCE_START.search(line):
-            start = max(0.0, float(match[1]))
-        elif (match := _SILENCE_END.search(line)) and start is not None:
-            silences.append(TimeSpan(timedelta(seconds=start), timedelta(seconds=float(match[1]))))
+    for match in _SILENCE.finditer(output):
+        if match[1] == "start":
+            start = max(0.0, float(match[2]))
+        elif start is not None:
+            silences.append(TimeSpan(timedelta(seconds=start), timedelta(seconds=float(match[2]))))
             start = None
     return tuple(silences)
 

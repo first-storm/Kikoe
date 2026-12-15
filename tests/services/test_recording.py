@@ -163,8 +163,14 @@ def fake_conversion(monkeypatch: pytest.MonkeyPatch) -> None:
         await asyncio.to_thread(destination.write_bytes, b"upload")
         return timedelta(seconds=2)
 
+    async def to_upload_finding_silences(
+        source: Path, destination: Path, format: UploadFormat = OGG_OPUS
+    ) -> transcode.UploadConversion:
+        return transcode.UploadConversion(await to_upload(source, destination), ())
+
     monkeypatch.setattr(transcode, "pcm_to_flac", to_flac)
     monkeypatch.setattr(transcode, "to_upload", to_upload)
+    monkeypatch.setattr(transcode, "to_upload_finding_silences", to_upload_finding_silences)
 
 
 @run_async
@@ -529,11 +535,6 @@ async def test_later_upload_part_failure_does_not_replace_existing_text(
     )
     note = await notes.add_recording(None, "Meeting", original)
 
-    async def silences(_source: Path) -> tuple[timedelta, ...]:
-        return ()
-
-    monkeypatch.setattr(transcode, "find_silences", silences)
-
     async def sized_upload(
         _source: Path,
         destination: Path,
@@ -544,7 +545,13 @@ async def test_later_upload_part_failure_does_not_replace_existing_text(
         await asyncio.to_thread(destination.write_bytes, b"upload" if start is None else b"part")
         return timedelta(seconds=2) if end is None else end - (start or timedelta())
 
+    async def sized_conversion(
+        source: Path, destination: Path, format: UploadFormat = OGG_OPUS
+    ) -> transcode.UploadConversion:
+        return transcode.UploadConversion(await sized_upload(source, destination), ())
+
     monkeypatch.setattr(transcode, "to_upload", sized_upload)
+    monkeypatch.setattr(transcode, "to_upload_finding_silences", sized_conversion)
 
     class PartClient(FakeClient):
         max_upload_bytes = 4
@@ -670,12 +677,12 @@ async def test_retranscription_stream_failure_keeps_original_text_and_audio(
     before = await notes.get_note(note.note_id)
 
     async def convert(
-        source: Path, destination: Path, *, format: UploadFormat = OGG_OPUS
-    ) -> timedelta:
+        source: Path, destination: Path, format: UploadFormat = OGG_OPUS
+    ) -> transcode.UploadConversion:
         await asyncio.to_thread(destination.write_bytes, b"upload")
-        return timedelta(seconds=5)
+        return transcode.UploadConversion(timedelta(seconds=5), ())
 
-    monkeypatch.setattr(transcode, "to_upload", convert)
+    monkeypatch.setattr(transcode, "to_upload_finding_silences", convert)
 
     class StreamingClient(FakeClient):
         async def transcribe_file(
