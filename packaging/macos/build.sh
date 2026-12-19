@@ -37,7 +37,7 @@ version=$(basename "$wheel" | cut -d- -f2)
 
 uv venv --clear --python 3.14 "$build/venv"
 export VIRTUAL_ENV="$build/venv"
-uv pip install --requirement dist/requirements.txt "$wheel" pyinstaller==6.22.3 pillow==12.3.0
+uv pip install --requirement dist/requirements.txt "$wheel" pyinstaller==6.22.3 pillow==13.0.0
 
 # transcribe.cpp is small on macOS, so it ships inside the app instead of being downloaded.
 rm -rf "$build/engines"
