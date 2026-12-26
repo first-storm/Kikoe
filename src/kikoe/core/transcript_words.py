@@ -1,5 +1,6 @@
 """Turn provider words into readable speaker turns without changing their punctuation."""
 
+import unicodedata
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -35,11 +36,23 @@ def group_words(words: tuple[TranscriptWord, ...]) -> tuple[Segment, ...]:
 def _segment(words: list[TranscriptWord]) -> Segment:
     text = words[0].text
     for word in words[1:]:
-        # CJK providers commonly emit individual characters, not space-separated words.
-        join = "" if _cjk(text[-1]) and _cjk(word.text[0]) else " "
-        text += join + word.text
+        text += _separator(text[-1], word.text[0]) + word.text
     return Segment(text, words[0].start, words[-1].end, words[0].speaker)
 
 
+def _separator(left: str, right: str) -> str:
+    """CJK providers commonly emit individual characters, not space-separated words."""
+    if _wide_punctuation(left) or _wide_punctuation(right):
+        return ""  # Its glyph already includes the gap, also next to Latin text.
+    return "" if _cjk(left) and _cjk(right) else " "
+
+
 def _cjk(char: str) -> bool:
-    return "\u2e80" <= char <= "\u9fff" or "\u3000" <= char <= "\u303f"
+    """Scripts written without spaces, and full-width forms; Korean does use spaces."""
+    return "\u2e80" <= char <= "\u9fff" or "\uff00" <= char <= "\uffef"
+
+
+def _wide_punctuation(char: str) -> bool:
+    return unicodedata.category(char).startswith("P") and (
+        unicodedata.east_asian_width(char) in ("W", "F")
+    )
