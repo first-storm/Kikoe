@@ -543,9 +543,16 @@ recovering). Controllers call `WindowHost.set_stage`; the window stores the stag
 in the tracker, refreshes actions and tells the bottom bar, which only renders it.
 `core.activity.Activity` describes current work including the stage;
 `core.activity.action_availability` derives enabled actions, so a stage such as
-stopping or cancelling keeps actions disabled during cleanup. Only one foreground
-task runs at a time, so re-transcription also waits for running work.
-`services.activity.ActivityTracker` coordinates shutdown: save edits, stop
+stopping or cancelling keeps actions disabled during cleanup.
+
+`services.activity.ActivityTracker` owns the window's foreground tasks, and no other
+object holds them. Controllers pass work to `start_recording` or `start_file_job`, which
+run it or return False when something else is running, audio is being recovered or the
+window is closing; disabled actions are only the visible half of that rule, because a
+dialog or file chooser can outlive the moment it was opened in. The tracker forgets a
+task when it ends, however it ends, and returns the window to idle after the last one.
+The upload after a recording is a file job inside it (`upload_recording`), so Cancel ends
+the upload and not the recording. The tracker also coordinates shutdown: save edits, stop
 playback, stop capture, cancel imports, and let recovery already writing audio
 finish. An import already cancelling is awaited without cancelling it again, so
 its asynchronous cleanup can finish. Saved-note callbacks

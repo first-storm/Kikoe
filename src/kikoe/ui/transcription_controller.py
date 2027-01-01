@@ -5,6 +5,7 @@ import logging
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk
@@ -92,11 +93,8 @@ class TranscriptionController:
         run_task(self._pick_and_import(), self._window)
 
     def on_cancel_import(self, _action: Gio.SimpleAction, _param: GLib.Variant | None) -> None:
-        task = self._work.import_task
-        if task is None or task.done() or not self._work.stage.can_cancel:
-            return
-        self._host.set_stage(Stage.CANCELLING)
-        task.cancel()
+        if self._work.cancel_file_job():
+            self._host.set_stage(Stage.CANCELLING)
 
     def _on_drop(self, _target: Gtk.DropTarget, files: Gdk.FileList, _x: float, _y: float) -> bool:
         paths = [Path(path) if (path := file.get_path()) else None for file in files.get_files()]
@@ -119,37 +117,25 @@ class TranscriptionController:
         if not await asyncio.to_thread(path.is_file):
             self._host.toast(drop_rejection_message(DropRejection.NOT_MEDIA))
             return
-        await self._import_path(path)
+        self.import_path(path)
 
     async def _pick_and_import(self) -> None:
         path = await pick_audio_file(self._window)
         if path is not None:
-            await self._import_path(path)
+            self.import_path(path)
 
-    async def _import_path(self, path: Path) -> None:
+    def import_path(self, path: Path) -> None:
+        """Import ``path`` into the shown note, unless other work began while it was picked."""
         choice = self._bottom_bar.choice
-        if (
-            choice is None
-            or self._work.import_task is not None
-            or self._work.recording_task is not None
-        ):
+        if choice is None:
             return
         note = self._host.note
         note_id = note.note_id if note else None
         options = self.transcription_options(self._bottom_bar.file_features)
-        task = asyncio.ensure_future(self._import(path, note_id, choice, options))
-        self._work.import_task = task
-        self._host.set_stage(Stage.CONVERTING)
-        self._host.show_content_pane()
-        try:
-            await task
-        except asyncio.CancelledError:
-            if not task.cancelled():
-                raise  # This coroutine itself was cancelled, not the import.
-            self._host.toast(_("Import cancelled"))
-        finally:
-            self._work.import_task = None
-            self._host.set_stage(Stage.IDLE)
+        self._work.start_file_job(
+            self._import(path, note_id, choice, options),
+            partial(self._host.toast, _("Import cancelled")),
+        )
 
     async def _import(
         self,
@@ -166,7 +152,7 @@ class TranscriptionController:
             choice.provider.name,
             choice.model.model_id,
         )
-        self._begin(recording, choice, title=path.stem)
+        self._begin(Stage.CONVERTING, recording, choice, title=path.stem)
         try:
             await self._playback.finish()
             note = await self._workflow.import_file(
@@ -209,12 +195,12 @@ class TranscriptionController:
             if refreshed is None or refreshed.model.capabilities.file is None:
                 self._host.toast(_("Choose an available file transcription model."))
                 return
-            self._playback.stop()
             options = self.transcription_options(features)
-            self._work.import_task = run_task(
-                self._retranscribe(note_id, recording, refreshed, options), self._window
-            )
-            self._host.set_stage(Stage.TRANSCRIBING)
+            if not self._work.start_file_job(
+                self._retranscribe(note_id, recording, refreshed, options),
+                partial(self._host.toast, _("Re-transcription cancelled")),
+            ):
+                self._host.toast(_("Wait for the current work to finish, then try again."))
 
         dialog = RetranscribeDialog(
             self._providers,
@@ -230,7 +216,7 @@ class TranscriptionController:
     async def _retranscribe(
         self, note_id: str, recording: Recording, choice: ModelChoice, options: TranscriptionOptions
     ) -> None:
-        self._begin(recording, choice, replacing=True)
+        self._begin(Stage.TRANSCRIBING, recording, choice, replacing=True)
         try:
             await self._playback.finish()
             note = await self._workflow.retranscribe(
@@ -247,8 +233,6 @@ class TranscriptionController:
                 self._host.show_note(note)
             else:
                 self._host.toast(_("Transcription finished"))
-        except asyncio.CancelledError:
-            self._host.toast(_("Re-transcription cancelled"))
         except USER_FACING_ERRORS as error:
             log.warning("Re-transcription failed: %s", error)
             show_error(
@@ -258,60 +242,36 @@ class TranscriptionController:
             )
         finally:
             self._end()
-            self._work.import_task = None
-            self._host.set_stage(Stage.IDLE)
 
     # Retrying a recording that has no text yet
 
     def on_retry_recording(self, _action: Gio.SimpleAction, param: GLib.Variant | None) -> None:
         choice, note = self._bottom_bar.choice, self._host.note
-        if (
-            choice is None
-            or note is None
-            or param is None
-            or self._work.import_task is not None
-            or self._work.recording_task is not None
-        ):
+        if choice is None or note is None or param is None:
             return
         recording = note.recording(param.get_string())
         if recording is None or recording.transcription_state is TranscriptionState.READY:
             return
         options = self.transcription_options(self._bottom_bar.file_features)
-        self._work.recording_task = run_task(
-            self._retry(note.note_id, recording, choice, options), self._window
+        self._work.start_file_job(
+            self._upload(note.note_id, recording, choice, options), self._on_upload_cancelled
         )
-        self._host.refresh_actions()
-
-    async def _retry(
-        self, note_id: str, recording: Recording, choice: ModelChoice, options: TranscriptionOptions
-    ) -> None:
-        try:
-            await self.upload_recording(note_id, recording, choice, options)
-        finally:
-            self._work.recording_task = None
-            self._host.set_stage(Stage.IDLE)
 
     async def upload_recording(
         self, note_id: str, recording: Recording, choice: ModelChoice, options: TranscriptionOptions
     ) -> None:
-        """Transcribe a saved recording with a batch model, unless the window is closing."""
-        if self._work.closing:
-            return
-        self._work.import_task = run_task(
-            self._upload(note_id, recording, choice, options), self._window
+        """Transcribe the recording that just ended, unless the window is closing."""
+        await self._work.upload_recording(
+            self._upload(note_id, recording, choice, options), self._on_upload_cancelled
         )
-        self._host.set_stage(Stage.TRANSCRIBING)
-        try:
-            await self._work.import_task
-        except asyncio.CancelledError:
-            self._host.toast(_("Transcription cancelled"))
-        finally:
-            self._work.import_task = None
+
+    def _on_upload_cancelled(self) -> None:
+        self._host.toast(_("Transcription cancelled"))
 
     async def _upload(
         self, note_id: str, recording: Recording, choice: ModelChoice, options: TranscriptionOptions
     ) -> None:
-        self._begin(recording, choice, replacing=True)
+        self._begin(Stage.TRANSCRIBING, recording, choice, replacing=True)
         try:
             note = await self._workflow.transcribe_pending(
                 note_id,
@@ -334,6 +294,7 @@ class TranscriptionController:
 
     def _begin(
         self,
+        stage: Stage,
         recording: Recording,
         choice: ModelChoice,
         *,
@@ -349,6 +310,7 @@ class TranscriptionController:
             self._host.set_titles(title, title, _("Transcribing…"))
         self._host.refresh_content()
         self._host.show_content_pane()
+        self._host.set_stage(stage)
 
     def _on_progress(self, stage: ImportStage, part: int, parts: int) -> None:
         if self._work.stage is Stage.CANCELLING:

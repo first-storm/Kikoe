@@ -1,7 +1,8 @@
 """Drive a real main window in its own process and print what happened as JSON.
 
-Run by ``test_window.py``. It needs its own process because the GLib event loop policy
-is process-wide and would break the other tests' ``asyncio.run``.
+Run by ``test_window.py``; ``work_scenario.py`` opens its window the same way. It needs
+its own process because the GLib event loop policy is process-wide and would break the
+other tests' ``asyncio.run``.
 """
 
 import asyncio
@@ -9,6 +10,7 @@ import json
 import sys
 import tempfile
 import threading
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -222,11 +224,11 @@ async def drop_scenario(window: Window, result: dict[str, object]) -> None:
     transcribe.import_dropped([Path("notes.txt")])
     transcribe.import_dropped([Path(tempfile.gettempdir())])
     await settle()
-    result["a_refused_drop_starts_no_import"] = work.import_task is None and work.stage is stage
+    result["a_refused_drop_starts_no_import"] = work.can_start and work.stage is stage
     window.set_action_enabled("import-audio", False)
     transcribe.import_dropped([Path("a.mp3")])
     await settle()
-    result["a_drop_is_refused_while_import_is_unavailable"] = work.import_task is None
+    result["a_drop_is_refused_while_import_is_unavailable"] = work.can_start
     window.refresh_actions()
 
 
@@ -319,11 +321,12 @@ async def close_retry_scenario(window: Window, result: dict[str, object]) -> Non
     editor = window._editor
     original = editor.wait_saved
 
+    cancelled: list[bool] = []
+
     async def importing() -> None:
         await asyncio.Event().wait()
 
-    pending = asyncio.create_task(importing())
-    window._work.import_task = pending
+    window._work.start_file_job(importing(), lambda: cancelled.append(True))
 
     async def fail() -> None:
         raise RuntimeError("Simulated shutdown bug")
@@ -339,9 +342,7 @@ async def close_retry_scenario(window: Window, result: dict[str, object]) -> Non
     await settle()
     window.close()
     await settle()
-    result["close_retry_finishes_shutdown"] = not window.get_visible() and pending.cancelled()
-    pending.cancel()
-    await asyncio.gather(pending, return_exceptions=True)
+    result["close_retry_finishes_shutdown"] = not window.get_visible() and cancelled == [True]
 
 
 async def display_toggle_scenario(
@@ -456,7 +457,13 @@ async def new_note_retry_scenario(window: Window, result: dict[str, object]) -> 
     )
 
 
-def main() -> None:
+type Scenario = Callable[
+    [Window, ProviderRepository, NoteRepository, dict[str, object]], Awaitable[None]
+]
+
+
+def run_scenario(scenario: Scenario) -> None:
+    """Open the main window on empty data, run ``scenario`` and print its results."""
     asyncio.set_event_loop_policy(GLibEventLoopPolicy())  # pyright: ignore[reportArgumentType, reportDeprecated]  # PyGObject 3.58 still needs the policy API
     i18n.setup()
     directory = Path(tempfile.mkdtemp())
@@ -498,4 +505,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_scenario(scenario)
