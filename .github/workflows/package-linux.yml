@@ -49,7 +49,7 @@ jobs:
             ca-certificates curl git gcc make pkg-config nasm xz-utils file \
             libgirepository-2.0-dev libcairo2-dev \
             gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-girepository-3.0 \
-            adwaita-icon-theme libportaudio2 \
+            adwaita-icon-theme libportaudio2 librsvg2-bin \
             xvfb xauth dbus
 
       - uses: actions/checkout@v7

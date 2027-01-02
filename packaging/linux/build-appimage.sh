@@ -52,7 +52,8 @@ install -m644 "$icons/$app_id.svg" "$appdir/usr/share/icons/hicolor/scalable/app
 install -m644 "$icons/$app_id-symbolic.svg" "$appdir/usr/share/icons/hicolor/symbolic/apps/"
 ln -s "usr/share/applications/$app_id.desktop" "$appdir/$app_id.desktop"
 ln -s "usr/share/icons/hicolor/scalable/apps/$app_id.svg" "$appdir/$app_id.svg"
-ln -s "$app_id.svg" "$appdir/.DirIcon"
+# File managers show .DirIcon and cannot be expected to read SVG; appimagetool wants a PNG.
+rsvg-convert --width 256 --height 256 --output "$appdir/.DirIcon" "$icons/$app_id.svg"
 
 tool=${APPIMAGETOOL:-}
 if [[ -z "$tool" ]]; then
