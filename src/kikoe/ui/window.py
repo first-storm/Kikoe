@@ -2,6 +2,7 @@
 
 import logging
 from collections.abc import Callable
+from dataclasses import replace
 from functools import partial
 
 from gi.repository import Adw, Gio, GLib, GObject, Gtk
@@ -96,7 +97,9 @@ class Window(Adw.ApplicationWindow):
         self._open_requests = OpenRequests()
         self._providers_loaded = False
         self._recovery_checked = False
-        self._work = ActivityTracker()
+        self._work = ActivityTracker(
+            partial(run_task, parent=self), on_idle=lambda: self.set_stage(Stage.IDLE)
+        )
         self._geometry = GeometryKeeper(self, window_store, window_state)
         self._create_views()
         self._create_controllers()
@@ -301,11 +304,8 @@ class Window(Adw.ApplicationWindow):
         """What the window is doing right now; every action state follows from it."""
         choice = self.bottom_bar.choice
         session = self._recorder.session
-        return Activity(
-            stage=self._work.stage,
-            importing=self._work.import_task is not None,
-            recording=self._work.recording_task is not None,
-            closing=self._work.closing,
+        return replace(
+            self._work.activity,
             capture_state=session.state if session is not None else CaptureState.STOPPED,
             has_note=self._note is not None,
             viewing_transcription=self._viewing_transcription(),
@@ -321,14 +321,14 @@ class Window(Adw.ApplicationWindow):
 
     def _viewing_transcription(self) -> bool:
         """Whether the note on screen is the one a running transcription writes to."""
-        if self._work.import_task is None:
+        if not self._work.activity.importing:
             return False
         return self._note is None or self._note.note_id == self._transcribe.display.note_id
 
     def _on_notes_changed(self, event: NoteEvent) -> None:
         if not self._recovery_checked:
             self._recovery_checked = True
-            self._work.recovery_task = run_task(self._recorder.offer_recovery(), self)
+            self._work.start_recovery(self._recorder.offer_recovery())
         match event:
             case SummariesChanged(note_id):
                 self._sidebar.refresh()

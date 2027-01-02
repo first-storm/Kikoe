@@ -111,17 +111,13 @@ class RecordingController:
 
     def on_start(self, _action: Gio.SimpleAction, _param: GLib.Variant | None) -> None:
         choice = self._bottom_bar.choice
-        if (
-            choice is None
-            or self._work.recording_task is not None
-            or self._work.import_task is not None
-        ):
+        if choice is None:
             return
         options = self._transcribe.transcription_options(self._bottom_bar.requested_features)
         note = self._host.note
         note_id = note.note_id if note else None
-        self._work.recording_task = run_task(self._record(note_id, choice, options), self._window)
-        self._host.refresh_actions()
+        if self._work.start_recording(self._record(note_id, choice, options), self._on_ended):
+            self._host.refresh_actions()
 
     def on_pause(self, _action: Gio.SimpleAction, _param: GLib.Variant | None) -> None:
         if self.session is not None:
@@ -237,9 +233,10 @@ class RecordingController:
     def _on_finished(self) -> None:
         self._workflow = None
         self.note_id = None
-        self._work.recording_task = None
         self._note_view.hide_recording()
-        self._host.set_stage(Stage.IDLE)
+
+    def _on_ended(self) -> None:
+        """Show the note as it is without a recording, now that it may be edited again."""
         self._refresh_sidebar()
         self._host.show_note(self._host.note)
 
@@ -264,7 +261,7 @@ class RecordingController:
             return
         if not await confirm_recovery(self._window):
             return
-        if self._work.recording_task is not None or self._work.import_task is not None:
+        if not self._work.can_start:
             return  # Work started while the prompt was open; offer recovery again next start.
         self._host.set_stage(Stage.RECOVERING)
         try:

@@ -100,7 +100,7 @@ def test_saving_a_transcription_cannot_be_cancelled() -> None:
     assert enabled(Activity(stage=Stage.SAVING, importing=True)) == set()
 
 
-def test_a_recording_during_a_retry_does_not_pin_the_note() -> None:
+def test_uploading_a_finished_recording_does_not_pin_the_note() -> None:
     activity = Activity(recording=True, importing=True)
     assert not activity.switch_locked
 

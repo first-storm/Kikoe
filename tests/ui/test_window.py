@@ -10,19 +10,19 @@ import pytest
 
 pytestmark = pytest.mark.gtk
 
-SCENARIO = Path(__file__).with_name("window_scenario.py")
+ROOT = Path(__file__).resolve().parents[2]
 
 
-def run_scenario() -> dict[str, object]:
+def run_scenario(name: str) -> dict[str, object]:
     if not (os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")):
         pytest.skip("A display is required to open the main window")
     completed = subprocess.run(
-        [sys.executable, str(SCENARIO)],
+        [sys.executable, str(Path(__file__).with_name(name))],
         capture_output=True,
         text=True,
         timeout=60,
         check=False,
-        env={**os.environ, "PYTHONPATH": str(SCENARIO.parents[2] / "src")},
+        env={**os.environ, "PYTHONPATH": os.pathsep.join((str(ROOT / "src"), str(ROOT)))},
     )
     lines = [line for line in completed.stdout.splitlines() if line.startswith("RESULT ")]
     assert lines, completed.stdout + completed.stderr
@@ -31,7 +31,12 @@ def run_scenario() -> dict[str, object]:
 
 @pytest.fixture(scope="module")
 def outcome() -> dict[str, object]:
-    return run_scenario()
+    return run_scenario("window_scenario.py")
+
+
+@pytest.fixture(scope="module")
+def work_outcome() -> dict[str, object]:
+    return run_scenario("work_scenario.py")
 
 
 def test_the_window_opens_without_errors(outcome: dict[str, object]) -> None:
@@ -95,3 +100,20 @@ def test_find_and_replace_behavior(outcome: dict[str, object], check: str) -> No
 )
 def test_dropped_files(outcome: dict[str, object], check: str) -> None:
     assert outcome.get(check) is True
+
+
+@pytest.mark.parametrize(
+    "check",
+    [
+        "an_import_offers_cancel_and_blocks_new_work",
+        "no_other_job_starts_on_top_of_an_import",
+        "cancelling_an_import_returns_to_idle",
+        "a_retranscription_returns_to_idle",
+        "a_retry_returns_to_idle",
+        "a_finished_recording_is_uploaded",
+        "cancelling_the_upload_ends_the_recording_too",
+    ],
+)
+def test_foreground_work(work_outcome: dict[str, object], check: str) -> None:
+    assert "error" not in work_outcome, work_outcome.get("error")
+    assert work_outcome.get(check) is True
