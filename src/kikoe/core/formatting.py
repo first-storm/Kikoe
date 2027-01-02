@@ -73,7 +73,10 @@ def parse_timestamp(value: str) -> timedelta | None:
     hours, minutes, seconds = int(match[1] or 0), int(match[2] or 0), float(match[3])
     if minutes >= 60 or seconds >= 60:
         raise TimestampParseError(f"Cannot parse timestamp: {value!r}.")
-    return timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    try:
+        return timedelta(hours=hours, minutes=minutes, seconds=seconds)
+    except OverflowError as error:
+        raise TimestampParseError(f"Timestamp is too large: {value!r}.") from error
 
 
 _TIMESTAMP = re.compile(r"(?:(?:(\d+):)?(\d+):)?(\d+(?:\.\d*)?|\.\d+)")

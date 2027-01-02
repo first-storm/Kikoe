@@ -99,7 +99,20 @@ def test_parse_timestamp_accepts_clock_styles(text: str, expected: timedelta | N
 
 @pytest.mark.parametrize(
     "text",
-    ["abc", "12:99", "-1:00", "1:2:3:4", ":", "1::2", "--5", "1:-2", "75", "60:00", "."],
+    [
+        "abc",
+        "12:99",
+        "-1:00",
+        "1:2:3:4",
+        ":",
+        "1::2",
+        "--5",
+        "1:-2",
+        "75",
+        "60:00",
+        ".",
+        "99999999999:00:00",
+    ],
 )
 def test_parse_timestamp_rejects_garbage(text: str) -> None:
     with pytest.raises(TimestampParseError):

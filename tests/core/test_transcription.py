@@ -2,6 +2,8 @@
 
 from datetime import timedelta
 
+import pytest
+
 from kikoe.core.models import Segment
 from kikoe.core.transcript_words import TranscriptWord, group_words
 from kikoe.core.transcription import (
@@ -65,6 +67,24 @@ def test_word_grouping_preserves_speaker_changes_and_chinese_spacing() -> None:
         Segment("你好。", timedelta(), timedelta(seconds=2), "0"),
         Segment("Hello there.", timedelta(seconds=2), timedelta(seconds=4), "1"),
     )
+
+
+@pytest.mark.parametrize(
+    ("words", "text"),
+    [
+        (("你", "好\uff0c", "世", "界。"), "你好\uff0c世界。"),
+        (("你好", "\uff0c", "世界"), "你好\uff0c世界"),
+        (("我", "用", "Python", "\uff0c", "很好"), "我用 Python\uff0c很好"),
+        (("「", "Kikoe", "」", "です"), "「Kikoe」です"),
+        (("Hello,", "world"), "Hello, world"),
+        (("한국어", "단어"), "한국어 단어"),
+    ],
+)
+def test_words_join_without_spaces_around_full_width_punctuation(
+    words: tuple[str, ...], text: str
+) -> None:
+    tokens = tuple(TranscriptWord(word, None, None, None) for word in words)
+    assert group_words(tokens) == (Segment(text),)
 
 
 def test_manual_commit_requires_speech_and_flushes_after_half_second_pause() -> None:
