@@ -1,6 +1,7 @@
 """Gemini AI Studio transcription through the official Google Gen AI SDK."""
 
 import asyncio
+import logging
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AsyncExitStack
 from datetime import timedelta
@@ -10,6 +11,7 @@ from typing import Protocol, cast
 import httpx
 from google import genai
 from google.genai import types
+from google.genai.client import AsyncClient
 from pydantic import BaseModel
 
 from kikoe.core.models import ModelSpec, Segment
@@ -26,6 +28,8 @@ from kikoe.providers.base import (
 from kikoe.providers.errors import sdk_error
 from kikoe.providers.parsing import entries, fields, parse_text, parse_words
 from kikoe.providers.worker import run_sdk_worker
+
+log = logging.getLogger(__name__)
 
 FLUSH_GRACE_SECONDS = 2
 SESSION_SECONDS = 540
@@ -104,7 +108,7 @@ class GeminiClient(HttpClient[httpx.AsyncBaseTransport]):
                     return parse_gemini(result.model_dump(), timed, diarize)
                 finally:
                     if uploaded.name:
-                        await sdk.files.delete(name=uploaded.name)
+                        await _delete_upload(sdk, uploaded.name)
         except Exception as error:
             raise sdk_error(error) from error
 
@@ -132,6 +136,18 @@ class GeminiClient(HttpClient[httpx.AsyncBaseTransport]):
         except BaseException:
             await close_stack(stack)
             raise
+
+
+async def _delete_upload(sdk: AsyncClient, name: str) -> None:
+    """Remove the uploaded audio; Google deletes it after two days if this fails.
+
+    A failure here must not replace a finished, already billed transcript or hide why the
+    transcription itself failed.
+    """
+    try:
+        await sdk.files.delete(name=name)
+    except Exception as error:
+        log.warning("Could not delete the audio uploaded to Gemini (%s)", type(error).__name__)
 
 
 def parse_gemini(body: object, timed: bool, diarize: bool) -> tuple[Segment, ...]:
