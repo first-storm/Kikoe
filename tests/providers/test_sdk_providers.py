@@ -263,14 +263,15 @@ async def test_deepgram_sdk_uses_one_v1_prefix_and_requested_options(tmp_path: P
     assert requests[0].headers["authorization"] == "Token fake-key"
 
 
-@run_async
-async def test_gemini_sdk_uploads_transcribes_and_deletes_remote_file(tmp_path: Path) -> None:
-    requests: list[httpx.Request] = []
+def _gemini_server(
+    requests: list[httpx.Request], *, interaction: int = 200, delete: int = 200
+) -> httpx.MockTransport:
+    """Answer an upload, its transcription and its removal with the given statuses."""
 
     def respond(request: httpx.Request) -> httpx.Response:
         requests.append(request)
         if request.method == "DELETE":
-            return httpx.Response(200, json={})
+            return httpx.Response(delete, json={})
         if request.url.path.startswith("/upload/"):
             return httpx.Response(
                 200, headers={"x-goog-upload-url": "https://example.test/resumable"}
@@ -288,6 +289,8 @@ async def test_gemini_sdk_uploads_transcribes_and_deletes_remote_file(tmp_path: 
                     }
                 },
             )
+        if interaction != 200:
+            return httpx.Response(interaction, json={"error": {"message": "No audio found"}})
         return httpx.Response(
             200,
             json={
@@ -299,14 +302,25 @@ async def test_gemini_sdk_uploads_transcribes_and_deletes_remote_file(tmp_path: 
             },
         )
 
+    return httpx.MockTransport(respond)
+
+
+async def _transcribe_with_gemini(
+    tmp_path: Path, transport: httpx.MockTransport
+) -> tuple[Segment, ...]:
     audio = tmp_path / "clip.ogg"
     audio.write_bytes(b"fake ogg")
-    client = GeminiClient("https://example.test", "fake-key", httpx.MockTransport(respond))
-    result = await client.transcribe_file(
+    return await GeminiClient("https://example.test", "fake-key", transport).transcribe_file(
         audio,
         ModelSpec("gemini-3.5-transcribe", "Gemini", file_caps(timestamps=True, diarization=True)),
         TranscriptionOptions(),
     )
+
+
+@run_async
+async def test_gemini_sdk_uploads_transcribes_and_deletes_remote_file(tmp_path: Path) -> None:
+    requests: list[httpx.Request] = []
+    result = await _transcribe_with_gemini(tmp_path, _gemini_server(requests))
     assert result == (Segment("Hello."),)
     request = next(r for r in requests if r.url.path.endswith("/interactions"))
     body = json.loads(request.content)
@@ -314,6 +328,21 @@ async def test_gemini_sdk_uploads_transcribes_and_deletes_remote_file(tmp_path: 
         body["generation_config"]["transcription_config"]["mode"]["diarization_mode"] == "speaker"
     )
     assert requests[-1].method == "DELETE"
+
+
+@run_async
+async def test_gemini_transcript_survives_a_failed_cleanup(tmp_path: Path) -> None:
+    requests: list[httpx.Request] = []
+    result = await _transcribe_with_gemini(tmp_path, _gemini_server(requests, delete=403))
+    assert result == (Segment("Hello."),)
+    assert requests[-1].method == "DELETE"
+
+
+@run_async
+async def test_gemini_failed_cleanup_does_not_hide_the_transcription_error(tmp_path: Path) -> None:
+    transport = _gemini_server([], interaction=400, delete=403)
+    with pytest.raises(TranscriptionError, match="HTTP 400"):
+        await _transcribe_with_gemini(tmp_path, transport)
 
 
 def test_gemini_word_byte_indices_recover_text_for_multibyte_audio_transcripts() -> None:
